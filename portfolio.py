@@ -398,8 +398,13 @@ def holding_metrics(nav: pd.Series, bench: pd.Series) -> dict[str, Any]:
     m["downside_capture"] = capture_ratio(nav, bench, "down", lookback, min_months=6)
     m["max_drawdown_5y"] = max_drawdown(nav, 5.0)
     m["current_drawdown"] = current_drawdown(nav)
-    flag, _ = quarterly_underperformance(nav, bench, config.ALERT_UNDERPERF_QUARTERS)
+    flag, table = quarterly_underperformance(nav, bench, config.ALERT_UNDERPERF_QUARTERS)
     m["trailing_4q"] = bool(flag)
+    # Kept for display: past-year return of fund vs benchmark at each quarter-end.
+    m["quarter_checks"] = [
+        {"date": d, "fund_1y": float(r.fund_1y), "bench_1y": float(r.bench_1y)}
+        for d, r in table.dropna().iterrows()
+    ] if not table.empty else []
     return m
 
 
@@ -416,6 +421,18 @@ def pick_benchmark(category: str | None, scheme_category: str, scheme_name: str)
     return "^CRSLDX"
 
 
+def _inr(value: float) -> str:
+    """₹ with Indian digit grouping: 54960 -> '₹54,960', 1234567 -> '₹12,34,567'."""
+    s = f"{abs(value):.0f}"
+    if len(s) > 3:
+        head, tail, groups = s[:-3], s[-3:], []
+        while len(head) > 2:
+            groups.insert(0, head[-2:])
+            head = head[:-2]
+        s = ",".join(([head] if head else []) + groups) + "," + tail
+    return f"{'-' if value < 0 else ''}₹{s}"
+
+
 def assess(m: dict[str, Any], rank_row: pd.Series | None, bench_label: str) -> tuple[str, list[str]]:
     """Rule-based signal with human-readable reasons (negatives counted as points)."""
     if m.get("history_years", 0) < 3:
@@ -423,32 +440,46 @@ def assess(m: dict[str, Any], rank_row: pd.Series | None, bench_label: str) -> t
     points, reasons = 0, []
     if m.get("trailing_4q"):
         points += 2
-        reasons.append(f"1Y return trailed {bench_label} at each of the last 4 quarter-ends")
+        reasons.append(f"Did worse than the {bench_label} over the past year, checked at each of the "
+                       f"last 4 quarter-ends (see the table below)")
+    elif m.get("quarter_checks"):
+        behind = sum(1 for q in m["quarter_checks"] if q["fund_1y"] < q["bench_1y"])
+        if behind:
+            reasons.append(f"Did worse than the {bench_label} over the past year at {behind} of the last "
+                           f"4 quarter-ends")
     if rank_row is not None:
         r, n, s = int(rank_row["rank_in_category"]), int(rank_row["category_size"]), rank_row["composite_score"]
         cat = rank_row["category"]
         if r / n > 0.75:
             points += 2
-            reasons.append(f"Bottom quartile of {cat} funds (rank {r}/{n}, score {s:.0f})")
+            reasons.append(f"Ranked {r} of {n} {cat} funds, in the bottom quarter (score {s:.0f}/100)")
         elif r / n > 0.5:
             points += 1
-            reasons.append(f"Below median among {cat} funds (rank {r}/{n}, score {s:.0f})")
+            reasons.append(f"Ranked {r} of {n} {cat} funds, in the lower half (score {s:.0f}/100)")
         else:
-            reasons.append(f"Top half of {cat} funds (rank {r}/{n}, score {s:.0f})")
-    ex = m.get("roll3_latest_excess", np.nan)
+            where = "top quarter" if r / n <= 0.25 else "top half"
+            reasons.append(f"Ranked {r} of {n} {cat} funds, in the {where} (score {s:.0f}/100)")
+    f3, b3 = m.get("cagr_3y", np.nan), m.get("bench_cagr_3y", np.nan)
+    ex = f3 - b3 if pd.notna(f3) and pd.notna(b3) else m.get("roll3_latest_excess", np.nan)
     if pd.notna(ex):
         if ex < 0:
             points += 1
-        reasons.append(f"Last 3 years: {ex * 100:+.1f} pp a year vs {bench_label}")
+        word = "slower" if ex < 0 else "faster"
+        text = (f"Grew {abs(ex) * 100:.1f}% a year {word} than the {bench_label} over the last 3 years")
+        if pd.notna(f3) and pd.notna(b3):
+            diff = 1_000_000 * ((1 + f3) ** 3 - (1 + b3) ** 3)
+            text += (f" ({f3:.1%} vs {b3:.1%} a year: ≈ {_inr(abs(diff))} "
+                     f"{'less' if diff < 0 else 'more'} per ₹10 lakh invested)")
+        reasons.append(text)
     pb = m.get("roll5_pct_beat", np.nan)
     if pd.notna(pb):
         if pb < 50:
             points += 1
-        reasons.append(f"Beat {bench_label} in {pb:.0f}% of all 5-year periods")
+        reasons.append(f"Beat the {bench_label} in {pb:.0f}% of all 5-year holding periods since launch")
     dd = m.get("current_drawdown", np.nan)
     if pd.notna(dd) and dd <= -config.ALERT_DRAWDOWN_THRESHOLD:
         points += 1
-        reasons.append(f"Currently {dd:.0%} below its peak NAV")
+        reasons.append(f"Currently {abs(dd):.0%} below its highest-ever NAV")
     signal = "Underperforming" if points >= 3 else "Watch" if points >= 1 else "On track"
     return signal, reasons
 
@@ -658,7 +689,15 @@ def write_report(review: PortfolioReview, path: Path) -> None:
     ] + [(f"Value - {k}", v) for k, v in s.get("value_by_signal", {}).items()]
     with pd.ExcelWriter(path, engine="openpyxl") as xl:
         pd.DataFrame(summary_rows, columns=["Metric", "Value"]).to_excel(xl, sheet_name="Summary", index=False)
-        review.holdings.to_excel(xl, sheet_name="Holdings", index=False)
+        h = review.holdings
+        h.drop(columns=["quarter_checks"], errors="ignore").to_excel(xl, sheet_name="Holdings", index=False)
+        if "quarter_checks" in h:
+            q_rows = [{"fund": r.fund, "checked_on": q["date"], "fund_past_12m": q["fund_1y"],
+                       "index_past_12m": q["bench_1y"], "gap_points": (q["fund_1y"] - q["bench_1y"]) * 100}
+                      for r in h.itertuples(index=False) if isinstance(r.quarter_checks, list)
+                      for q in r.quarter_checks]
+            if q_rows:
+                pd.DataFrame(q_rows).to_excel(xl, sheet_name="Quarter checks", index=False)
         if not review.unmatched.empty:
             review.unmatched.to_excel(xl, sheet_name="Not matched", index=False)
 

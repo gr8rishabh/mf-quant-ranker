@@ -38,6 +38,22 @@ def short_name(name: str, width: int = 42) -> str:
 SIGNAL_ICON = {"Underperforming": "🔴", "Watch": "🟠", "On track": "🟢", "Too new": "⚪", "Not assessed": "⚪"}
 
 
+def render_quarter_checks(checks: list[dict], bench: str) -> None:
+    """Small table: past-year return of the fund vs its index at each quarter-end."""
+    rows = []
+    for q in checks:
+        gap = (q["fund_1y"] - q["bench_1y"]) * 100
+        rows.append({
+            "Checked on": f"{pd.Timestamp(q['date']):%d %b %Y}",
+            "Fund, past 12 months": f"{q['fund_1y']:+.1%}",
+            f"{bench}, past 12 months": f"{q['bench_1y']:+.1%}",
+            "Result": f"{'✅ ahead' if gap >= 0 else '❌ behind'} by {abs(gap):.1f} points",
+        })
+    st.caption("Past-year return at each quarter-end: did the fund beat the index over the 12 months "
+               "up to that date?")
+    st.dataframe(pd.DataFrame(rows), hide_index=True, width="stretch")
+
+
 def render_review(review) -> None:
     h, s = review.holdings, review.summary
     if h.empty:
@@ -74,18 +90,33 @@ def render_review(review) -> None:
             column_config={
                 "signal_label": "Signal", "fund_short": st.column_config.TextColumn("Fund", width="large"),
                 "plan": "Plan", "category": "Category",
-                "current_value": st.column_config.NumberColumn("Value ₹", format="%,.0f"),
-                "weight_pct": st.column_config.NumberColumn("Weight %", format="%.1f"),
-                "cagr_3y_pct": st.column_config.NumberColumn("3Y CAGR %", format="%.1f"),
-                "excess_3y_pp": st.column_config.NumberColumn("3Y vs bench (pp)", format="%+.1f"),
-                "roll5_pct_beat": st.column_config.NumberColumn("5Y % beat", format="%.0f%%"),
+                "current_value": st.column_config.NumberColumn("Value ₹", format="localized"),
+                "weight_pct": st.column_config.NumberColumn("Share of portfolio %", format="%.1f"),
+                "cagr_3y_pct": st.column_config.NumberColumn(
+                    "Growth per year, 3Y %", format="%.1f",
+                    help="Average yearly growth over the last 3 years"),
+                "excess_3y_pp": st.column_config.NumberColumn(
+                    "vs Nifty, per year %", format="%+.1f",
+                    help="How much faster (+) or slower (−) the fund grew each year than its index, "
+                         "over the last 3 years"),
+                "roll5_pct_beat": st.column_config.NumberColumn(
+                    "Beat index (5Y periods)", format="%.0f%%",
+                    help="Share of all 5-year holding periods since launch in which the fund beat its index"),
                 "score": st.column_config.ProgressColumn("Score", min_value=0, max_value=100, format="%.0f"),
-                "category_rank": "Cat. rank",
-                "max_dd_pct": st.column_config.NumberColumn("Max DD 5Y %", format="%.1f"),
-                "direct_gap_pp": st.column_config.NumberColumn("Direct plan extra (pp/yr)", format="%.2f"),
-                "est_annual_cost": st.column_config.NumberColumn("Regular cost ₹/yr", format="%,.0f"),
+                "category_rank": st.column_config.TextColumn("Rank in category", help="e.g. 3/22 = 3rd of 22"),
+                "max_dd_pct": st.column_config.NumberColumn(
+                    "Worst fall, 5Y %", format="%.1f",
+                    help="Biggest drop from a peak NAV during the last 5 years"),
+                "direct_gap_pp": st.column_config.NumberColumn(
+                    "Direct plan grows more, %/yr", format="%.2f",
+                    help="How much more the Direct plan of the same fund grew per year over 3 years"),
+                "est_annual_cost": st.column_config.NumberColumn(
+                    "Regular plan cost ₹/yr", format="localized",
+                    help="Approximate yearly cost of holding the Regular plan instead of Direct"),
             },
         )
+        st.caption("All comparisons are against the Nifty 500 (Nifty 50 for Large Cap funds). "
+                   "Open a fund below for a plain-language explanation.")
 
         left, right = st.columns([3, 2])
         with left:
@@ -96,11 +127,15 @@ def render_review(review) -> None:
                     for reason in str(r.reasons).split("; "):
                         if reason and reason != "nan":
                             st.markdown(f"- {reason}")
+                    checks = getattr(r, "quarter_checks", None)
+                    if isinstance(checks, list) and checks:
+                        render_quarter_checks(checks, r.benchmark or "index")
                     if r.plan == "Regular" and pd.notna(r.direct_extra_return):
-                        st.markdown(f"- Regular plan: the Direct plan of this fund returned "
-                                    f"**{r.direct_extra_return * 100:.2f} pp a year more** over 3 years "
-                                    f"(≈ {format_inr(r.est_annual_cost)} a year on your holding). Switching "
-                                    f"plans is a redemption: check capital-gains tax and exit load first.")
+                        st.markdown(f"- Regular plan: the Direct plan of this same fund grew "
+                                    f"**{r.direct_extra_return * 100:.2f}% a year more** over 3 years, because "
+                                    f"of its lower fees (≈ {format_inr(r.est_annual_cost)} a year on your "
+                                    f"holding). Switching plans counts as selling: check capital-gains tax "
+                                    f"and exit load first.")
                     if isinstance(r.top_alternatives, str) and r.top_alternatives:
                         st.markdown(f"- Top-ranked in the same category: {r.top_alternatives}")
                     if r.match_confidence != "high" or (isinstance(r.match_note, str) and r.match_note):
@@ -121,7 +156,8 @@ def render_review(review) -> None:
                                   height=max(240, 32 * len(amc) + 80))
                 st.plotly_chart(fig, width="stretch")
 
-        st.download_button("Download this review (CSV)", h.to_csv(index=False).encode(),
+        st.download_button("Download this review (CSV)",
+                           h.drop(columns=["quarter_checks"], errors="ignore").to_csv(index=False).encode(),
                            file_name="portfolio_review.csv", mime="text/csv")
 
     if not review.unmatched.empty:

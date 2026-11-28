@@ -124,6 +124,6 @@ def test_assess_signals():
     assert assess(good, rank_top, "Nifty 500")[0] == "On track"
     bad = {**good, "trailing_4q": True, "roll3_latest_excess": -0.03, "roll5_pct_beat": 30}
     signal, reasons = assess(bad, rank_bottom, "Nifty 500")
-    assert signal == "Underperforming" and any("Bottom quartile" in r for r in reasons)
+    assert signal == "Underperforming" and any("bottom quarter" in r for r in reasons)
     assert assess({**good, "roll3_latest_excess": -0.01}, rank_top, "Nifty 500")[0] == "Watch"
     assert assess({"history_years": 1.5}, None, "Nifty 500")[0] == "Too new"
