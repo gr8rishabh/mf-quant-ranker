@@ -70,8 +70,8 @@ _FIELD_PATTERNS: list[tuple[str, list[str]]] = [
     ("name", [r"scheme\s*name", r"fund\s*name", r"^scheme$", r"^fund$", r"^name$", r"instrument",
               r"^security", r"mutual\s*fund", r"scheme", r"fund"]),
     ("units", [r"^units?\b", r"units?\s*(held|balance)", r"balance\s*units", r"quantity", r"^qty", r"units"]),
-    ("invested", [r"invested", r"investment", r"cost\s*value", r"total\s*cost", r"purchase\s*value",
-                  r"buy\s*value", r"amount", r"^cost$"]),
+    ("invested", [r"invested", r"investment", r"inv\.?\s*cost", r"cost\s*value", r"total\s*cost",
+                  r"purchase\s*value", r"buy\s*value", r"amount", r"^cost$"]),
     ("current_value", [r"current\s*value", r"market\s*value", r"present\s*value", r"valuation",
                        r"current\s*amount", r"^value$", r"current"]),
 ]
@@ -142,7 +142,8 @@ def read_holdings(data: bytes, filename: str) -> pd.DataFrame:
             mapping = _map_columns(list(raw.iloc[hdr]))
             if "name" in mapping and len(mapping) >= 2:
                 body = raw.iloc[hdr + 1:]
-                out = pd.DataFrame({"input_name": body.iloc[:, mapping["name"]].astype(str).str.strip()})
+                names = body.iloc[:, mapping["name"]].astype(str).str.replace(r"\s+", " ", regex=True)
+                out = pd.DataFrame({"input_name": names.str.strip()})
                 out["isin"] = (body.iloc[:, mapping["isin"]].astype(str).str.strip().str.upper()
                                if "isin" in mapping else None)
                 for col in ("units", "invested", "current_value", "scheme_code"):
@@ -172,15 +173,19 @@ def template_csv() -> bytes:
 _ABBREV = {"dir": "direct", "reg": "regular", "gr": "growth", "grth": "growth", "gwth": "growth",
            "opt": "option", "pru": "prudential", "pl": "plan", "oppor": "opportunities",
            "opp": "opportunities", "midcap": "mid cap", "smallcap": "small cap", "largecap": "large cap",
-           "flexicap": "flexi cap", "multicap": "multi cap"}
+           "flexicap": "flexi cap", "multicap": "multi cap", "mfg": "manufacturing",
+           "infra": "infrastructure", "fin": "financial", "cum": "growth", "cumulative": "growth",
+           "tech": "technology"}
 _PLAN_TOKENS = {"direct", "regular", "plan", "growth", "option", "fund", "scheme", "the", "mf", "mutual",
                 "idcw", "dividend", "payout", "reinvestment", "reinvest", "bonus", "erstwhile", "formerly",
                 "known", "as", "of", "and", "g", "series"}
 _IDCW_TOKENS = {"idcw", "dividend", "payout", "bonus"}
+# Distributor annotations such as "(SIP Inactive)", "(STP Active)", "(Lock-in)".
+_ANNOTATION = re.compile(r"\([^)]*\b(?:sip|stp|swp|active|inactive|lock[\s-]?in|locked)\b[^)]*\)", re.I)
 
 
 def normalize(name: str) -> str:
-    s = str(name).lower().replace("&", " and ")
+    s = _ANNOTATION.sub(" ", str(name)).lower().replace("&", " and ")
     s = re.sub(r"[^a-z0-9]+", " ", s)
     return " ".join(_ABBREV.get(t, t) for t in s.split())
 
@@ -213,7 +218,40 @@ def _token_subset(a: str, b: str, token_cutoff: int = 85) -> bool:
     small, large = (ta, tb) if len(ta) <= len(tb) else (tb, ta)
     if len(small) < 3 and len(small) != len(large):
         return False  # "hdfc" alone is not distinctive
+    # Category-defining words must agree: "Mid Cap" is never "Large & Mid Cap".
+    sa, sb = set(ta), set(tb)
+    if ({"large", "mid"} <= sa) != ({"large", "mid"} <= sb):
+        return False
+    if (sa & _DISCRIMINATING) - sb:
+        return False
+    if (sa ^ sb) & _NEVER_RENAMED:  # active vs index/ETF/hybrid/... in either direction
+        return False
     return all(any(t == u or (len(t) > 3 and fuzz.ratio(t, u) >= token_cutoff) for u in large) for t in small)
+
+
+_DISCRIMINATING = {"large", "mid", "small", "micro", "multi", "flexi", "focused", "value", "contra", "elss",
+                   "index", "etf", "hybrid", "debt", "arbitrage", "balanced", "savings", "technology",
+                   "banking", "pharma", "healthcare", "infrastructure", "consumption", "manufacturing",
+                   "international", "global", "us", "asian", "dividend", "gold", "silver"}
+# Words a fund never gains or loses through a rename.
+_NEVER_RENAMED = {"index", "etf", "nifty", "sensex", "hybrid", "debt", "arbitrage", "savings", "gold", "silver",
+                  "international", "global", "us", "fof"}
+
+
+def _infer_bare_plans(details: list[SchemeDetail]) -> dict[int, str]:
+    """Plan for codes whose name has no plan word: of two identically named Growth
+    codes, Direct has the higher NAV (same logic as ``pipeline.assign_plans``)."""
+    groups: dict[tuple[str, str], list[tuple[float, int]]] = {}
+    for d in details:
+        if plan_of(d.scheme_name) is None and not d.isin_div and not d.nav.empty:
+            key = (base_name(d.scheme_name), d.fund_house.lower())
+            groups.setdefault(key, []).append((float(d.nav.iloc[-1]), d.scheme_code))
+    out: dict[int, str] = {}
+    for items in groups.values():
+        if len(items) == 2:
+            items.sort()
+            out[items[0][1]], out[items[1][1]] = "Regular", "Direct"
+    return out
 
 
 @dataclass(frozen=True)
@@ -223,6 +261,7 @@ class Resolution:
     confidence: str          # high | medium | unmatched
     score: float
     note: str = ""
+    plan: str | None = None  # Direct / Regular when known (incl. inferred for bare names)
 
 
 class SchemeResolver:
@@ -252,23 +291,34 @@ class SchemeResolver:
             return None
         return detail
 
-    def resolve(self, name: str, isin: str | None = None, scheme_code: int | None = None) -> Resolution:
+    def _plan_by_siblings(self, detail: SchemeDetail) -> str | None:
+        """Direct/Regular for a bare-named code, by comparing with its namesakes."""
+        if plan_of(detail.scheme_name) is not None:
+            return plan_of(detail.scheme_name)
+        same = self.df[(self.df["base"] == base_name(detail.scheme_name)) & self.df["plan"].isna()]
+        sibs = [d for d in (self._active_detail(c) for c in same["scheme_code"]) if d is not None]
+        return _infer_bare_plans(sibs).get(detail.scheme_code)
+
+    def resolve(self, name: str, isin: str | None = None, scheme_code: int | None = None,
+                expected_nav: float | None = None) -> Resolution:
         if scheme_code is not None and not pd.isna(scheme_code):
             detail = self.detail_fn(int(scheme_code))
             if detail is not None:
-                return Resolution(int(scheme_code), detail.scheme_name, "high", 100.0, "scheme code from file")
+                return Resolution(int(scheme_code), detail.scheme_name, "high", 100.0, "scheme code from file",
+                                  self._plan_by_siblings(detail))
         if isin and isin in self.isin_map:
             code = self.isin_map[isin]
             detail = self.detail_fn(code)
             if detail is not None:
-                return Resolution(code, detail.scheme_name, "high", 100.0, "matched by ISIN")
+                return Resolution(code, detail.scheme_name, "high", 100.0, "matched by ISIN",
+                                  self._plan_by_siblings(detail))
 
         q_base, q_plan, q_opt = base_name(name), plan_of(name), option_of(name)
         if not q_base:
             return Resolution(None, None, "unmatched", 0.0, "empty name")
         pool = self.df[self.df["option"] == q_opt]
         if q_plan == "Direct":
-            pool = pool[pool["plan"] == "Direct"]
+            pool = pool[pool["plan"] != "Regular"]   # explicit Direct names + bare names
         elif q_plan == "Regular":
             pool = pool[pool["plan"] != "Direct"]
         hits = process.extract(q_base, pool["base"].to_dict(), scorer=fuzz.token_set_ratio, limit=40)
@@ -282,19 +332,44 @@ class SchemeResolver:
             ranked.append((round(combined, 1), plan_pref, int(pool.at[key, "scheme_code"])))
         ranked.sort(reverse=True)
         best = hits[0][1] if hits else 0.0
-        for sc, _, code in ranked[:8]:
-            if sc < 75:
+        # Collect near-tied, active candidates (AMFI has duplicate and bare names).
+        cands: list[tuple[float, int, SchemeDetail]] = []
+        for sc, _, code in ranked[:12]:
+            if sc < 75 or (cands and sc < cands[0][0] - 6):
                 break
             detail = self._active_detail(code)
             if detail is None:
                 continue  # merged / wound-up scheme with the same name
-            note, conf = "", "high" if sc >= 90 else "medium"
-            if q_plan is None:
-                note = f"plan not stated in file; assumed {plan_of(detail.scheme_name) or 'Regular'} plan"
-                conf = "medium"
-            return Resolution(code, detail.scheme_name, conf, sc, note)
-        return Resolution(None, None, "unmatched", round(best, 1),
-                          "no confident match (renamed or unlisted fund?) - add its ISIN or Scheme Code")
+            if q_opt == "Growth" and detail.isin_div and plan_of(detail.scheme_name) is None:
+                continue  # bare-named IDCW code
+            cands.append((sc, code, detail))
+        if not cands:
+            return Resolution(None, None, "unmatched", round(best, 1),
+                              "no confident match (renamed or unlisted fund?) - add its ISIN or Scheme Code")
+
+        inferred = _infer_bare_plans([c[2] for c in cands])
+        plan_for = {c[1]: plan_of(c[2].scheme_name) or inferred.get(c[1]) for c in cands}
+        if q_plan:
+            pool_c = [c for c in cands if plan_for[c[1]] == q_plan] or \
+                     [c for c in cands if plan_for[c[1]] is None] or cands
+        else:  # AMFI: a name without "Direct" is the Regular plan
+            pool_c = [c for c in cands if plan_for[c[1]] != "Direct"] or cands
+
+        nav_ok = False
+        if expected_nav and expected_nav > 0:
+            def nav_gap(c: tuple[float, int, SchemeDetail]) -> float:
+                return abs(float(c[2].nav.iloc[-1]) / expected_nav - 1)
+            close = sorted((c for c in cands if nav_gap(c) < 0.03), key=lambda c: (-c[0], nav_gap(c)))
+            if close:
+                pool_c, nav_ok = close, True
+        sc, code, detail = pool_c[0]
+        plan = plan_for.get(code)
+        conf = "high" if sc >= 90 or nav_ok else "medium"
+        note = "confirmed by NAV in your file" if nav_ok and len(cands) > 1 else ""
+        if q_plan is None and not nav_ok:
+            note = f"plan not stated in file; assumed {plan or 'Regular'} plan"
+            conf = "medium"
+        return Resolution(code, detail.scheme_name, conf, sc, note, plan)
 
 
 # --------------------------------------------------------------------------- #
@@ -415,9 +490,16 @@ class PortfolioReview:
 def analyse_portfolio(raw: pd.DataFrame, scores: pd.DataFrame, schemes: pd.DataFrame,
                       detail_fn: DetailFn, bench_fn: BenchFn) -> PortfolioReview:
     resolver = SchemeResolver(schemes, detail_fn)
-    res = [resolver.resolve(r.input_name, r.isin, r.scheme_code) for r in raw.itertuples(index=False)]
+    def implied_nav(r: Any) -> float | None:
+        if pd.notna(r.units) and pd.notna(r.current_value) and r.units > 0 and r.current_value > 0:
+            return float(r.current_value) / float(r.units)
+        return None
+
+    res = [resolver.resolve(r.input_name, r.isin, r.scheme_code, implied_nav(r))
+           for r in raw.itertuples(index=False)]
     raw = raw.assign(scheme_code=[r.scheme_code for r in res], matched_name=[r.matched_name for r in res],
-                     match_confidence=[r.confidence for r in res], match_note=[r.note for r in res])
+                     match_confidence=[r.confidence for r in res], match_note=[r.note for r in res],
+                     resolved_plan=[r.plan for r in res])
     unmatched = raw[raw["scheme_code"].isna()][["input_name", "isin", "current_value", "match_note"]]
     matched = raw[raw["scheme_code"].notna()].copy()
     matched["scheme_code"] = matched["scheme_code"].astype("int64")
@@ -428,6 +510,7 @@ def analyse_portfolio(raw: pd.DataFrame, scores: pd.DataFrame, schemes: pd.DataF
         matched_name=("matched_name", "first"),
         match_confidence=("match_confidence", lambda s: min(s, key=["high", "medium"].index)),
         match_note=("match_note", "first"),
+        resolved_plan=("resolved_plan", "first"),
         units=("units", lambda s: s.sum(min_count=1)),
         invested=("invested", lambda s: s.sum(min_count=1)),
         current_value=("current_value", lambda s: s.sum(min_count=1)),
@@ -439,7 +522,7 @@ def analyse_portfolio(raw: pd.DataFrame, scores: pd.DataFrame, schemes: pd.DataF
         if detail is None or detail.nav.empty:
             continue
         nav = detail.nav
-        plan = plan_of(detail.scheme_name) or "Regular"
+        plan = g.resolved_plan or plan_of(detail.scheme_name) or "Regular"
         category = classify_category(detail.scheme_category)
         value = g.current_value if pd.notna(g.current_value) else (
             g.units * float(nav.iloc[-1]) if pd.notna(g.units) else np.nan)
@@ -626,7 +709,8 @@ def main(argv: list[str] | None = None) -> int:
         print("\nNot matched (add an ISIN or Scheme Code column for these):")
         for name in review.unmatched["input_name"]:
             print(f"  - {name}")
-    out = args.out / f"portfolio_review_{pd.Timestamp.now():%Y%m%d_%H%M}.xlsx"
+    stem = re.sub(r"[^A-Za-z0-9]+", "_", args.file.stem).strip("_")[:40]
+    out = args.out / f"portfolio_review_{stem}_{pd.Timestamp.now():%Y%m%d_%H%M%S}.xlsx"
     write_report(review, out)
     print(f"\nFull report: {out}")
     print("Signals are computed from past performance; they are not investment advice.")

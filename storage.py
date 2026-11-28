@@ -30,7 +30,7 @@ log = logging.getLogger(__name__)
 
 META_COLUMNS: list[str] = [
     "scheme_code", "scheme_name", "fund_house", "scheme_type", "scheme_category",
-    "category", "isin_growth", "first_date", "last_date", "n_obs",
+    "category", "isin_growth", "isin_div", "plan", "latest_nav", "first_date", "last_date", "n_obs",
     "history_years", "is_active", "nav_fetched_at", "meta_checked_at",
 ]
 

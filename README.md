@@ -1,7 +1,7 @@
 # MF Quant Ranker — Indian Direct-Growth Equity Funds
 
-Tracks, scores and ranks **Direct Plan – Growth** schemes in the SEBI **Large Cap, Flexi Cap,
-Mid Cap and Small Cap** categories using rolling returns, Sortino, downside capture and drawdown,
+Tracks, scores and ranks **Direct Plan – Growth** schemes in nine SEBI equity categories: **Large Cap, Large & Mid Cap,
+Flexi Cap, Multi Cap, Mid Cap, Small Cap, Value/Contra, Focused and ELSS** using rolling returns, Sortino, downside capture and drawdown,
 rather than trailing 1-year returns.
 
 ```
@@ -134,7 +134,7 @@ Weights and sub-weights live in `config.ScoringConfig`.
 | Category | Symbol (Yahoo) |
 |---|---|
 | Large Cap | `^NSEI` (Nifty 50) |
-| Flexi / Mid / Small Cap | `^CRSLDX` (Nifty 500) |
+| All other ranked categories (Large & Mid, Flexi, Multi, Mid, Small, Value/Contra, Focused, ELSS) | `^CRSLDX` (Nifty 500) |
 
 If a benchmark's history doesn't cover a fund's history, scoring falls back to Nifty 50 and records
 which benchmark it used in the `benchmark` column. Override a symbol with the env vars

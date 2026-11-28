@@ -118,5 +118,8 @@ def test_universe_filters():
     assert not is_direct_growth_candidate("XYZ Flexi Cap Fund - Direct Plan - IDCW")
     assert not is_direct_growth_candidate("XYZ Nifty 50 Index Fund - Direct Plan - Growth")
     assert classify_category("Equity Scheme - Large Cap Fund") == "Large Cap"
-    assert classify_category("Equity Scheme - Large & Mid Cap Fund") is None
+    assert classify_category("Equity Scheme - Large & Mid Cap Fund") == "Large & Mid Cap"
+    assert classify_category("Equity Schemes - Large and Mid Cap Fund") == "Large & Mid Cap"
+    assert classify_category("Equity Scheme - Contra Fund") == "Value/Contra"
+    assert classify_category("Equity Scheme - Sectoral/ Thematic") is None
     assert classify_category("Debt Scheme - Liquid Fund") is None

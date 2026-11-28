@@ -22,7 +22,9 @@ from typing import Any, Iterable
 import pandas as pd
 
 import config
-from data_sources import (DataSourceError, MFApiClient, classify_category,
+import numpy as np
+
+from data_sources import (DataSourceError, MFApiClient, classify_category, explicit_plan,
                           fetch_benchmark, is_direct_growth_candidate)
 from metrics import composite_scores, compute_fund_metrics, history_years
 from storage import Store
@@ -44,6 +46,9 @@ def _needs_fetch(row: pd.Series | None, store: Store, now: pd.Timestamp,
     category = row.get("category")
     checked = row.get("meta_checked_at")
     if pd.isna(category) or category not in targets:
+        # Became in scope because the category list was widened: fetch it now.
+        if classify_category(str(row.get("scheme_category") or "")) in targets:
+            return True
         # Out-of-scope scheme: re-check its category only occasionally.
         return pd.isna(checked) or (now - pd.Timestamp(checked)).days >= config.META_TTL_DAYS
     if force or not store.nav_path(int(row["scheme_code"])).exists():
@@ -68,6 +73,8 @@ def _fetch_one(client: MFApiClient, store: Store, code: int, targets: set[str],
         "scheme_category": detail.scheme_category,
         "category": category if in_scope else None,
         "isin_growth": detail.isin_growth,
+        "isin_div": detail.isin_div,
+        "latest_nav": float(nav.iloc[-1]) if not nav.empty else None,
         "first_date": nav.index.min() if not nav.empty else pd.NaT,
         "last_date": nav.index.max() if not nav.empty else pd.NaT,
         "n_obs": int(len(nav)),
@@ -134,6 +141,8 @@ def ingest_navs(store: Store, client: MFApiClient, workers: int = config.DEFAULT
     if records:
         new = pd.DataFrame(records)
         merged = pd.concat([meta, new], ignore_index=True) if not meta.empty else new
+        merged = merged.drop_duplicates("scheme_code", keep="last").reset_index(drop=True)
+        merged["plan"] = assign_plans(merged)
         store.write_meta(merged)
     meta = store.read_meta()
     in_scope = meta[meta["category"].isin(targets)]
@@ -142,6 +151,30 @@ def ingest_navs(store: Store, client: MFApiClient, workers: int = config.DEFAULT
     if failures and len(failures) == len(todo) and todo:
         raise DataSourceError("Every scheme request failed - is mfapi.in reachable?")
     return meta
+
+
+def assign_plans(meta: pd.DataFrame) -> pd.Series:
+    """Direct / Regular for every scheme; None where it can't be determined.
+
+    Explicit names win. For bare names (no plan word), the two active Growth
+    codes sharing an identical name and AMC are the Direct and Regular plans,
+    and Direct always has the higher NAV (lower expenses compound, and both
+    plans started from the same NAV). IDCW codes are recognised by their
+    dividend ISIN. Groups that don't reduce to exactly two codes stay None.
+    """
+    plan = meta["scheme_name"].map(explicit_plan).astype(object)
+    isin_div = meta["isin_div"] if "isin_div" in meta else pd.Series(pd.NA, index=meta.index)
+    latest = pd.to_numeric(meta.get("latest_nav"), errors="coerce") if "latest_nav" in meta \
+        else pd.Series(np.nan, index=meta.index)
+    bare = (plan.isna() & isin_div.isna() & latest.notna()
+            & meta["is_active"].fillna(False).astype(bool))
+    key = (meta["scheme_name"].fillna("").str.lower().str.replace(r"[^a-z0-9]+", " ", regex=True).str.strip()
+           + "|" + meta["fund_house"].fillna("").str.lower())
+    for _, grp in latest[bare].groupby(key[bare]):
+        if len(grp) == 2:
+            plan[grp.index] = "Regular"
+            plan[grp.idxmax()] = "Direct"
+    return plan
 
 
 def refresh_benchmarks(store: Store) -> dict[str, pd.Series]:
@@ -180,7 +213,8 @@ def _pick_benchmark(category: str, nav: pd.Series, benches: dict[str, pd.Series]
 def score_universe(store: Store, cfg: config.ScoringConfig = config.SCORING) -> pd.DataFrame:
     meta = store.read_meta()
     universe = meta[meta["category"].isin(config.TARGET_CATEGORIES)
-                    & meta["is_active"].fillna(False).astype(bool)]
+                    & meta["is_active"].fillna(False).astype(bool)
+                    & (assign_plans(meta) == "Direct")]
     if universe.empty:
         raise RuntimeError("No in-scope schemes found. Run `python pipeline.py ingest` first.")
     symbols = set(config.BENCHMARK_SYMBOLS.values()) | {config.FALLBACK_BENCHMARK}

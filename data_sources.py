@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from dataclasses import dataclass
@@ -115,6 +116,9 @@ class SchemeDetail:
     scheme_category: str
     isin_growth: str | None
     nav: pd.Series
+    # Set for IDCW options. mfapi lists some schemes under a bare name (no
+    # "Direct"/"Regular"/"IDCW"), so this is the only reliable option marker.
+    isin_div: str | None = None
 
 
 class MFApiClient:
@@ -178,6 +182,7 @@ class MFApiClient:
             scheme_category=str(meta.get("scheme_category", "")).strip(),
             isin_growth=meta.get("isin_growth"),
             nav=nav,
+            isin_div=meta.get("isin_div_reinvestment"),
         )
 
 
@@ -185,11 +190,27 @@ class MFApiClient:
 # Universe filters
 # --------------------------------------------------------------------------- #
 def is_direct_growth_candidate(name: str) -> bool:
-    """Cheap name-based pre-filter for Direct Plan - Growth active equity schemes."""
+    """Cheap name-based pre-filter for Direct Plan - Growth active equity schemes.
+
+    Bare names without any plan word (e.g. "Motilal Oswal Midcap Fund") are
+    kept too: mfapi lists several large funds that way, and their plan is
+    inferred later from sibling NAVs (see ``pipeline.assign_plans``).
+    """
     n = " ".join(str(name).lower().replace("-", " ").split())
-    if "direct" not in n or "growth" not in n:
+    if any(tok in n for tok in config.NAME_EXCLUDE_TOKENS):
         return False
-    return not any(tok in n for tok in config.NAME_EXCLUDE_TOKENS)
+    if "direct" in n:
+        return "growth" in n
+    return "regular" not in n
+
+
+def explicit_plan(name: str) -> str | None:
+    tokens = set(re.sub(r"[^a-z]+", " ", str(name).lower()).split())
+    if "direct" in tokens:
+        return "Direct"
+    if "regular" in tokens:
+        return "Regular"
+    return None
 
 
 def classify_category(scheme_category: str) -> str | None:
@@ -198,7 +219,7 @@ def classify_category(scheme_category: str) -> str | None:
     if not raw.startswith("equity scheme"):
         return None
     _, _, sub = raw.partition("-")
-    sub = " ".join(sub.split())
+    sub = " ".join(sub.split()).replace(" and ", " & ")
     return config.SEBI_CATEGORY_MAP.get(sub)
 
 

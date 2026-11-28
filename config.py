@@ -56,11 +56,19 @@ INACTIVE_AFTER_DAYS: int = 21
 # Matching is done on the part after "Equity Scheme - ", case-insensitively.
 SEBI_CATEGORY_MAP: dict[str, str] = {
     "large cap fund": "Large Cap",
+    "large & mid cap fund": "Large & Mid Cap",
     "flexi cap fund": "Flexi Cap",
+    "multi cap fund": "Multi Cap",
     "mid cap fund": "Mid Cap",
     "small cap fund": "Small Cap",
+    # SEBI lets an AMC run a Value OR a Contra fund, so they are ranked together.
+    "value fund": "Value/Contra",
+    "contra fund": "Value/Contra",
+    "focused fund": "Focused",
+    "elss": "ELSS",
+    "elss fund": "ELSS",
 }
-TARGET_CATEGORIES: tuple[str, ...] = tuple(SEBI_CATEGORY_MAP.values())
+TARGET_CATEGORIES: tuple[str, ...] = tuple(dict.fromkeys(SEBI_CATEGORY_MAP.values()))
 
 # Name fragments that can never be a Direct-Growth active equity scheme in our
 # universe. Used only to avoid needless detail requests; the authoritative
@@ -72,7 +80,7 @@ NAME_EXCLUDE_TOKENS: tuple[str, ...] = (
     "corporate", "floater", "fixed maturity", "fmp", "interval",
     "arbitrage", "hybrid", "balanced advantage", "equity savings",
     "etf", "fund of fund", "fof", "index fund", "nifty", "sensex",
-    "elss", "tax saver", "taxsaver", "retirement", "children", "gold", "silver",
+    "retirement", "children", "gold", "silver",
 )
 
 # Yahoo Finance benchmark symbols. NOTE: these are *price* indices, not TRI;
@@ -82,6 +90,13 @@ BENCHMARK_SYMBOLS: dict[str, str] = {
     "Flexi Cap": os.getenv("MF_BENCH_FLEXI", "^CRSLDX"),    # Nifty 500
     "Mid Cap": os.getenv("MF_BENCH_MID", "^CRSLDX"),
     "Small Cap": os.getenv("MF_BENCH_SMALL", "^CRSLDX"),
+    # Yahoo has no reliable history for LargeMidcap 250 / Multicap 50:25:25, so the
+    # broad Nifty 500 is used; ranking within each category is unaffected.
+    "Large & Mid Cap": os.getenv("MF_BENCH_LARGEMID", "^CRSLDX"),
+    "Multi Cap": os.getenv("MF_BENCH_MULTI", "^CRSLDX"),
+    "Value/Contra": "^CRSLDX",
+    "Focused": "^CRSLDX",
+    "ELSS": "^CRSLDX",
 }
 FALLBACK_BENCHMARK: str = "^NSEI"
 BENCHMARK_LABELS: dict[str, str] = {"^NSEI": "Nifty 50", "^CRSLDX": "Nifty 500"}

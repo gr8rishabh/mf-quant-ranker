@@ -326,8 +326,11 @@ with tab_pf:
 with tab_method:
     st.markdown(
         """
-**Universe** — Direct Plan · Growth option schemes in SEBI Large / Flexi / Mid / Small Cap
-categories with ≥ 5 years of NAV history and a NAV in the last 3 weeks.
+**Universe** — Direct Plan · Growth option schemes in the SEBI Large Cap, Large & Mid Cap,
+Flexi Cap, Multi Cap, Mid Cap, Small Cap, Value/Contra, Focused and ELSS categories, with ≥ 5 years
+of NAV history and a NAV in the last 3 weeks. Value and Contra funds are ranked together because
+SEBI lets an AMC run only one of the two. Sectoral/thematic and index funds are not ranked (their
+peers aren't comparable), but the portfolio review still tests them against the Nifty 500.
 
 **Rolling returns** — CAGR over every 3Y / 5Y window ending on each trading day across the full
 history. *% beat* is the share of windows where the fund's CAGR exceeded the benchmark's over the

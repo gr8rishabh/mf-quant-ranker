@@ -90,6 +90,32 @@ def test_resolver_rejects_different_fund(resolver):
     assert resolver.resolve("Beta Equity & Debt Fund Direct Growth").scheme_code is None
 
 
+def test_category_words_must_agree():
+    assert not _token_subset("motilal oswal mid cap", "motilal oswal large mid cap")
+    assert not _token_subset("axis small cap", "axis small cap index")
+
+
+def _bare_detail(code: int, name: str, nav_end: float, idcw: bool = False) -> SchemeDetail:
+    idx = pd.bdate_range(end=pd.Timestamp.now().normalize(), periods=50)
+    return SchemeDetail(code, name, "Delta MF", "Open Ended", "Equity Scheme - Mid Cap Fund", None,
+                        pd.Series(np.linspace(10, nav_end, 50), index=idx),
+                        isin_div="INF000X01999" if idcw else None)
+
+
+def test_bare_names_infer_plan_and_use_nav_tiebreak():
+    details = {10: _bare_detail(10, "Delta Midcap Fund", 104.6), 11: _bare_detail(11, "Delta Midcap Fund", 47.3, True),
+               12: _bare_detail(12, "Delta Midcap Fund", 121.1), 13: _bare_detail(13, "Delta Midcap Fund", 49.4, True)}
+    schemes = pd.DataFrame({"scheme_code": list(details), "scheme_name": [d.scheme_name for d in details.values()]})
+    r = SchemeResolver(schemes, details.get)
+    reg = r.resolve("Delta Midcap Fund Reg Gr")
+    assert reg.scheme_code == 10 and reg.plan == "Regular"          # lower-NAV growth code
+    direct = r.resolve("Delta Midcap Fund Direct Growth")
+    assert direct.scheme_code == 12 and direct.plan == "Direct"
+    # Value / units from the file pins the exact code even without a plan word.
+    pinned = r.resolve("Delta Midcap Fund", expected_nav=121.0)
+    assert pinned.scheme_code == 12 and pinned.confidence == "high"
+
+
 def test_assess_signals():
     good = {"history_years": 8, "trailing_4q": False, "roll3_latest_excess": 0.02, "roll5_pct_beat": 90,
             "current_drawdown": -0.05}
