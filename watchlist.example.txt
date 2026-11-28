@@ -1,0 +1,3 @@
+# One mfapi.in scheme code per line. Copy to watchlist.txt and edit.
+# Find codes in the dashboard leaderboard CSV (scheme_code column) or at https://api.mfapi.in/mf/search?q=<name>
+122639   # Parag Parikh Flexi Cap Fund - Direct Plan - Growth

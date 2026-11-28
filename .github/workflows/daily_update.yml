@@ -1,0 +1,96 @@
+name: Daily NAV refresh & scoring
+
+on:
+  schedule:
+    - cron: "15 18 * * *"   # 18:15 UTC = 23:45 IST (after AMFI publishes the day's NAVs)
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Re-download every NAV"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write   # needed to publish the data-latest release
+
+concurrency:
+  group: daily-update
+  cancel-in-progress: false
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      SMTP_HOST: ${{ secrets.SMTP_HOST }}
+      SMTP_PORT: ${{ secrets.SMTP_PORT }}
+      SMTP_USER: ${{ secrets.SMTP_USER }}
+      SMTP_PASSWORD: ${{ secrets.SMTP_PASSWORD }}
+      ALERT_EMAIL_TO: ${{ secrets.ALERT_EMAIL_TO }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      # Raw NAV files live in the Actions cache so the repo never grows.
+      - name: Restore data cache
+        id: cache
+        uses: actions/cache/restore@v4
+        with:
+          path: data
+          key: mf-data-${{ github.run_id }}
+          restore-keys: mf-data-
+
+      # If the cache expired (unused for 7 days), seed from the last published bundle.
+      - name: Seed from last published bundle
+        if: steps.cache.outputs.cache-matched-key == ''
+        run: |
+          if gh release download data-latest --pattern mf-data.zip --dir /tmp 2>/dev/null; then
+            mkdir -p data && unzip -oq /tmp/mf-data.zip -d data && echo "Seeded from release"
+          else
+            echo "No previous bundle - full ingest"
+          fi
+
+      - name: Ingest NAVs + benchmarks and score
+        run: python pipeline.py run ${{ inputs.force && '--force' || '' }}
+
+      - name: Unit tests
+        run: pytest -q
+
+      - name: Save data cache
+        uses: actions/cache/save@v4
+        with:
+          path: data
+          key: mf-data-${{ github.run_id }}
+
+      - name: Red-flag scan (Telegram)
+        if: env.TELEGRAM_BOT_TOKEN != ''
+        run: python alerts.py --notify telegram --only-if-flags
+
+      - name: Red-flag scan (email)
+        if: env.TELEGRAM_BOT_TOKEN == '' && env.SMTP_HOST != ''
+        run: python alerts.py --notify email --only-if-flags
+
+      - name: Red-flag scan (no notifier configured)
+        if: env.TELEGRAM_BOT_TOKEN == '' && env.SMTP_HOST == ''
+        run: python alerts.py
+
+      # The hosted dashboard downloads this zip (see remote_data.py).
+      - name: Publish data bundle to the data-latest release
+        run: |
+          (cd data && zip -qr ../mf-data.zip nav benchmarks meta processed)
+          ls -lh mf-data.zip
+          if ! gh release view data-latest >/dev/null 2>&1; then
+            gh release create data-latest --title "Latest fund data" \
+              --notes "Updated automatically every night by the daily_update workflow." --latest=false
+          fi
+          gh release upload data-latest mf-data.zip --clobber
