@@ -5,3 +5,8 @@ __pycache__/
 data/
 watchlist.txt
 .streamlit/secrets.toml
+# personal holdings and reports never go to GitHub
+my_portfolio/
+reports/
+*.xlsx
+*.xls

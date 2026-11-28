@@ -130,6 +130,19 @@ class Store:
         out = out.sort_values("scheme_code").reset_index(drop=True)
         _atomic_write_parquet(out, self.meta_path)
 
+    # ---------------------------------------------- full scheme list (all AMCs) --
+    @property
+    def all_schemes_path(self) -> Path:
+        return self.meta_path.parent / "all_schemes.parquet"
+
+    def write_all_schemes(self, df: pd.DataFrame) -> None:
+        _atomic_write_parquet(df.reset_index(drop=True), self.all_schemes_path)
+
+    def read_all_schemes(self) -> pd.DataFrame:
+        if not self.all_schemes_path.exists():
+            return pd.DataFrame()
+        return pd.read_parquet(self.all_schemes_path)
+
     # --------------------------------------------------------------- scores --
     def write_scores(self, df: pd.DataFrame) -> None:
         _atomic_write_parquet(df, self.scores_path)

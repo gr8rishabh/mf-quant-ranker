@@ -87,6 +87,7 @@ def ingest_navs(store: Store, client: MFApiClient, workers: int = config.DEFAULT
     targets = set(categories)
     now = _now_ist()
     schemes = client.list_schemes()
+    store.write_all_schemes(schemes)  # used by the portfolio review to match any fund/plan
     candidates = schemes[schemes["scheme_name"].map(is_direct_growth_candidate)]
     log.info("mfapi lists %d schemes; %d pass the Direct-Growth name filter", len(schemes), len(candidates))
 

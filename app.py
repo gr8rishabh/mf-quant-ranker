@@ -7,9 +7,12 @@ import streamlit as st
 
 import config
 from alerts import alerts_frame, scan
+from data_sources import DataSourceError, MFApiClient, SchemeDetail
 from metrics import drawdown_series, growth_of_investment, rolling_cagr
+from portfolio import analyse_portfolio, load_scheme_list, make_detail_fn, read_holdings, template_csv
 from remote_data import ensure_fresh_data
 from storage import Store
+from ui import format_inr, render_review, short_name
 
 st.set_page_config(page_title="MF Quant Ranker", page_icon="📈", layout="wide")
 
@@ -20,24 +23,6 @@ PALETTE = ["#2563eb", "#dc2626", "#16a34a", "#d97706", "#6b7280"]
 # --------------------------------------------------------------------------- #
 # Helpers
 # --------------------------------------------------------------------------- #
-def format_inr(value: float) -> str:
-    """Indian digit grouping: 1234567.8 -> '₹12,34,568'."""
-    if pd.isna(value):
-        return "—"
-    neg = value < 0
-    s = f"{abs(value):.0f}"
-    if len(s) > 3:
-        head, tail = s[:-3], s[-3:]
-        groups = []
-        while len(head) > 2:
-            groups.insert(0, head[-2:])
-            head = head[:-2]
-        if head:
-            groups.insert(0, head)
-        s = ",".join(groups) + "," + tail
-    return f"{'-' if neg else ''}₹{s}"
-
-
 @st.cache_resource
 def get_store() -> Store:
     return Store()
@@ -60,15 +45,6 @@ def load_navs(codes: tuple[int, ...], _mtime_key: float) -> dict[int, pd.Series]
 @st.cache_data(show_spinner=False)
 def load_benchmark(symbol: str, _mtime_key: float) -> pd.Series:
     return get_store().read_benchmark(symbol)
-
-
-def short_name(name: str, width: int = 42) -> str:
-    for token in (" - Direct Plan", " Direct Plan", "-Direct Plan", " - Direct", " Direct"):
-        idx = name.find(token)
-        if idx > 0:
-            name = name[:idx]
-            break
-    return name if len(name) <= width else name[: width - 1] + "…"
 
 
 def base_layout(fig: go.Figure, title: str, yfmt: str | None = None) -> go.Figure:
@@ -148,8 +124,8 @@ k2.metric("Median 5Y rolling CAGR", f"{view['roll5_mean'].median():.1%}" if len(
 k3.metric("Median downside capture", f"{view['downside_capture'].median():.0f}" if len(view) else "—")
 k4.metric("Median 5Y max drawdown", f"{view['max_drawdown_5y'].median():.1%}" if len(view) else "—")
 
-tab_lb, tab_cmp, tab_alerts, tab_method = st.tabs(
-    ["🏆 Leaderboard", "🔍 Compare funds", "🚩 Red flags", "📐 Methodology"])
+tab_lb, tab_cmp, tab_pf, tab_alerts, tab_method = st.tabs(
+    ["🏆 Leaderboard", "🔍 Compare funds", "💼 My portfolio", "🚩 Red flags", "📐 Methodology"])
 
 # --------------------------------------------------------------------------- #
 # Leaderboard
@@ -291,6 +267,58 @@ with tab_alerts:
         else:
             st.warning(f"{found['scheme_code'].nunique()} fund(s) flagged.")
             st.dataframe(found, hide_index=True, width="stretch")
+
+# --------------------------------------------------------------------------- #
+# My portfolio
+# --------------------------------------------------------------------------- #
+@st.cache_data(ttl=24 * 3600, show_spinner=False, max_entries=2000)
+def fetch_public_scheme(code: int) -> SchemeDetail | None:
+    """Public NAV history for one scheme code (shared cache; holds no user data)."""
+    try:
+        return MFApiClient().scheme_detail(int(code))
+    except DataSourceError:
+        return None
+
+
+@st.cache_data(ttl=24 * 3600, show_spinner=False)
+def load_all_schemes(_key: float) -> pd.DataFrame:
+    return load_scheme_list(get_store())
+
+
+with tab_pf:
+    st.markdown("Upload an Excel or CSV export of your holdings: Groww, INDmoney, Kuvera, ET Money, "
+                "Paytm Money, or your own sheet. A fund-name column is required; ISIN, units, invested "
+                "amount and current value are used when present. Regular and Direct plans are both supported.")
+    st.caption("🔒 Your file is analysed in memory for this browser session only. It is never saved on the "
+               "server; only public scheme codes are looked up on mfapi.in to fetch NAV histories.")
+    up_col, tpl_col = st.columns([4, 1])
+    upload = up_col.file_uploader("Holdings file", type=["csv", "xlsx", "xls"], label_visibility="collapsed")
+    tpl_col.download_button("Template CSV", template_csv(), file_name="holdings_template.csv", mime="text/csv")
+
+    if upload is None:
+        st.session_state.pop("pf_review", None)
+        st.session_state.pop("pf_key", None)
+        st.info("Signals: 🔴 Underperforming · 🟠 Watch · 🟢 On track — based on rolling returns vs the "
+                "benchmark, category rank, downside risk and the 4-quarter underperformance test.")
+    else:
+        file_key = (upload.name, upload.size, upload.file_id if hasattr(upload, "file_id") else "")
+        if st.session_state.get("pf_key") != file_key:
+            try:
+                holdings_raw = read_holdings(upload.getvalue(), upload.name)
+            except ValueError as exc:
+                st.error(str(exc))
+                holdings_raw = None
+            if holdings_raw is not None:
+                with st.spinner(f"Matching {len(holdings_raw)} holdings and checking each against its benchmark…"):
+                    detail_fn = make_detail_fn(store, fetch=fetch_public_scheme)
+                    review = analyse_portfolio(
+                        holdings_raw, scores, load_all_schemes(_mtime(store.all_schemes_path)), detail_fn,
+                        lambda sym: load_benchmark(sym, _mtime(store.bench_dir)))
+                st.session_state["pf_review"], st.session_state["pf_key"] = review, file_key
+        if "pf_review" in st.session_state:
+            render_review(st.session_state["pf_review"])
+    st.caption("Signals are computed from past performance and are not investment advice. Before switching "
+               "funds, consider capital-gains tax, exit loads and your own goals and time horizon.")
 
 # --------------------------------------------------------------------------- #
 # Methodology

@@ -148,11 +148,12 @@ class MFApiClient:
             raise DataSourceError("Empty scheme list from mfapi")
         df = pd.DataFrame(payload).rename(columns={
             "schemeCode": "scheme_code", "schemeName": "scheme_name", "isinGrowth": "isin_growth",
+            "isinDivReinvestment": "isin_div",
         })
         df["scheme_code"] = pd.to_numeric(df["scheme_code"], errors="coerce")
         df = df.dropna(subset=["scheme_code", "scheme_name"])
         df["scheme_code"] = df["scheme_code"].astype("int64")
-        cols = [c for c in ("scheme_code", "scheme_name", "isin_growth") if c in df.columns]
+        cols = [c for c in ("scheme_code", "scheme_name", "isin_growth", "isin_div") if c in df.columns]
         return df[cols].drop_duplicates("scheme_code").reset_index(drop=True)
 
     def scheme_detail(self, scheme_code: int) -> SchemeDetail:

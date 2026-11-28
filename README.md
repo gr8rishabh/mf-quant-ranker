@@ -13,7 +13,10 @@ rather than trailing 1-year returns.
 ├── metrics.py         # rolling CAGR, Sortino, capture ratios, drawdown, composite score
 ├── pipeline.py        # CLI: ingest | score | run
 ├── alerts.py          # red-flag scan + Telegram / email notifiers
+├── portfolio.py       # holdings import, scheme matching, per-fund review (CLI + engine)
+├── remote_data.py     # downloads the nightly data bundle on hosted deployments
 ├── app.py             # Streamlit + Plotly dashboard
+├── ui.py              # dashboard display helpers (portfolio review view)
 ├── watchlist.example.txt
 ├── tests/test_metrics.py
 ├── requirements.txt
@@ -63,6 +66,54 @@ Ad-hoc SQL over the Parquet store:
 from storage import Store
 Store().query("SELECT category, COUNT(*) n, AVG(composite_score) FROM scores GROUP BY 1")
 ```
+
+## Reviewing your own portfolio
+
+Export your holdings from any platform (Groww, INDmoney, Kuvera, ET Money, Paytm Money, or your own
+sheet) as Excel or CSV. Only a fund-name column is required. ISIN, units, invested amount and current
+value are used when present. Columns and header rows are detected automatically.
+
+- **On the website:** open the **💼 My portfolio** tab and upload the file. It's analysed in memory
+  for your browser session only and is never saved on the server.
+- **On your PC (private):**
+  ```bash
+  python portfolio.py --template                     # optional: blank template in my_portfolio/
+  python portfolio.py my_portfolio/holdings.xlsx     # Excel report saved to reports/
+  ```
+  `my_portfolio/`, `reports/` and all `.xlsx`/`.xls` files are git-ignored, so your holdings never
+  reach GitHub.
+
+For each fund the review:
+
+1. Finds the exact scheme and plan (Direct/Regular, Growth/IDCW): first by ISIN, otherwise by fuzzy
+   name matching against the full AMFI list. It handles renamed funds (for example "HDFC Mid-Cap
+   Opportunities" → "HDFC Mid Cap") and rejects lookalikes. A name without "Direct" is treated as the
+   Regular plan, following AMFI naming.
+2. Measures the plan you hold against its benchmark: 1/3/5Y CAGR, the latest 3Y rolling excess,
+   % of 5Y periods beating the benchmark, downside capture, drawdown, and the 4-quarter
+   underperformance test.
+3. Shows the fund's composite score and category rank, using its Direct-Growth twin.
+4. For Regular plans, measures the 3-year return gap against the Direct plan of the same fund and
+   estimates the cost in ₹ per year on your holding.
+5. Assigns a signal (🔴 Underperforming, 🟠 Watch or 🟢 On track), lists the reasons, and names the
+   top-ranked funds in the same category.
+
+| Negative point | Points |
+|---|---|
+| 1Y return trailed benchmark at each of the last 4 quarter-ends | 2 |
+| Bottom quartile of its category (below median: 1) | 2 |
+| Latest 3Y rolling return below benchmark | 1 |
+| Beat benchmark in fewer than 50% of 5Y periods | 1 |
+| Currently more than 25% below its peak NAV | 1 |
+
+The signal is **On track** at 0 points, **Watch** at 1–2 and **Underperforming** at 3 or more. Funds
+with under 3 years of history are marked **Too new**, and debt or hybrid funds are marked
+**Not assessed**.
+
+Funds that can't be matched confidently (renamed, merged or not in AMFI's current list) are listed
+separately. Add an `ISIN` or `Scheme Code` column for them. Signals describe past performance and are
+not investment advice. Switching a fund means redeeming it, so check capital-gains tax and exit loads
+first.
 
 ## Scoring
 
