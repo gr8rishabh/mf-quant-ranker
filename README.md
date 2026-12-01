@@ -92,6 +92,12 @@ For each fund the review:
 2. Measures the plan you hold against its benchmark: 1/3/5Y CAGR, the latest 3Y rolling excess,
    % of 5Y periods beating the benchmark, downside capture, drawdown, and the 4-quarter
    underperformance test.
+   Sector funds (IT, banking/financial, infrastructure, pharma, FMCG, consumption, auto, energy,
+   PSU, MNC, realty, metal) are judged against **their own sector index**, because that's what
+   measures the fund manager. They're also shown against the **Nifty 500**, which tells you
+   whether betting on that sector beat simply holding the whole market. Themes without an index
+   on Yahoo Finance (manufacturing, transport, defence, rural, business cycle, ESG) stay on the
+   Nifty 500.
 3. Shows the fund's composite score and category rank, using its Direct-Growth twin.
 4. For Regular plans, measures the 3-year return gap against the Direct plan of the same fund and
    estimates the cost in ₹ per year on your holding.

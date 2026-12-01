@@ -178,7 +178,8 @@ def assign_plans(meta: pd.DataFrame) -> pd.Series:
 
 
 def refresh_benchmarks(store: Store) -> dict[str, pd.Series]:
-    symbols = sorted(set(config.BENCHMARK_SYMBOLS.values()) | {config.FALLBACK_BENCHMARK})
+    symbols = sorted(set(config.BENCHMARK_SYMBOLS.values()) | {config.FALLBACK_BENCHMARK}
+                     | {sym for _, sym, _ in config.SECTOR_BENCHMARKS})
     out: dict[str, pd.Series] = {}
     for sym in symbols:
         try:

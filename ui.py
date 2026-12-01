@@ -80,12 +80,13 @@ def render_review(review) -> None:
             fund_short=h["fund"].map(lambda n: short_name(n, 48)),
             signal_label=h["signal"].map(lambda x: f"{SIGNAL_ICON.get(x, '')} {x}"),
             weight_pct=h["weight"] * 100, cagr_3y_pct=h["cagr_3y"] * 100, excess_3y_pp=h["excess_3y"] * 100,
+            excess_mkt_pp=h["excess_3y_market"] * 100,
             max_dd_pct=h["max_drawdown_5y"] * 100, direct_gap_pp=h["direct_extra_return"] * 100,
         )
         st.dataframe(
             table[["signal_label", "fund_short", "plan", "category", "current_value", "weight_pct", "cagr_3y_pct",
-                   "excess_3y_pp", "roll5_pct_beat", "score", "category_rank", "max_dd_pct", "direct_gap_pp",
-                   "est_annual_cost"]],
+                   "benchmark", "excess_3y_pp", "excess_mkt_pp", "roll5_pct_beat", "score", "category_rank",
+                   "max_dd_pct", "direct_gap_pp", "est_annual_cost"]],
             hide_index=True, width="stretch",
             column_config={
                 "signal_label": "Signal", "fund_short": st.column_config.TextColumn("Fund", width="large"),
@@ -95,10 +96,17 @@ def render_review(review) -> None:
                 "cagr_3y_pct": st.column_config.NumberColumn(
                     "Growth per year, 3Y %", format="%.1f",
                     help="Average yearly growth over the last 3 years"),
+                "benchmark": st.column_config.TextColumn(
+                    "Compared with", help="The fund's own index: its sector index for sector funds, "
+                                          "otherwise the Nifty 500 (Nifty 50 for Large Cap)"),
                 "excess_3y_pp": st.column_config.NumberColumn(
-                    "vs Nifty, per year %", format="%+.1f",
-                    help="How much faster (+) or slower (−) the fund grew each year than its index, "
-                         "over the last 3 years"),
+                    "vs own index, per year %", format="%+.1f",
+                    help="How much faster (+) or slower (−) the fund grew each year than its own index over "
+                         "the last 3 years. This judges the fund manager."),
+                "excess_mkt_pp": st.column_config.NumberColumn(
+                    "vs Nifty 500, per year %", format="%+.1f",
+                    help="How much faster (+) or slower (−) the fund grew each year than the whole market over "
+                         "the last 3 years. For sector funds this shows whether the sector bet paid off."),
                 "roll5_pct_beat": st.column_config.NumberColumn(
                     "Beat index (5Y periods)", format="%.0f%%",
                     help="Share of all 5-year holding periods since launch in which the fund beat its index"),
@@ -115,8 +123,9 @@ def render_review(review) -> None:
                     help="Approximate yearly cost of holding the Regular plan instead of Direct"),
             },
         )
-        st.caption("All comparisons are against the Nifty 500 (Nifty 50 for Large Cap funds). "
-                   "Open a fund below for a plain-language explanation.")
+        st.caption("Sector funds (IT, banking, infra, pharma, consumption…) are judged against their own sector "
+                   "index, and also shown against the Nifty 500 so you can see whether the sector itself kept up "
+                   "with the market. Open a fund below for a plain-language explanation.")
 
         left, right = st.columns([3, 2])
         with left:

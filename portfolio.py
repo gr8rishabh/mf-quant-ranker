@@ -408,6 +408,48 @@ def holding_metrics(nav: pd.Series, bench: pd.Series) -> dict[str, Any]:
     return m
 
 
+def _is_theme(scheme_category: str) -> bool:
+    raw = str(scheme_category).lower()
+    return "sectoral" in raw or "thematic" in raw
+
+
+def sector_benchmark(scheme_name: str, scheme_category: str) -> tuple[str, str] | None:
+    """(symbol, label) of the sector index for a sectoral/thematic fund, else None."""
+    if not _is_theme(scheme_category):
+        return None
+    name = normalize(scheme_name).replace("bank of india", " ")  # AMC name, not the sector
+    if "manufacturing" in name and "infrastructure" in name:
+        return None  # blended theme: no single sector index fits
+    for pattern, sym, label in config.SECTOR_BENCHMARKS:
+        if re.search(pattern, name):
+            return sym, label
+    return None
+
+
+def _covers(series: pd.Series, nav: pd.Series, years: float) -> bool:
+    if series is None or series.empty:
+        return False
+    return (series.index[0] <= nav.index[-1] - pd.Timedelta(days=round(years * 365.25))
+            and series.index[-1] >= nav.index[-1] - pd.Timedelta(days=10))
+
+
+def _market_context(f3: float, m3: float, s3: float, sector_label: str) -> str | None:
+    """Fund vs the whole market, and how much of the gap is the sector itself."""
+    if not all(pd.notna(x) for x in (f3, m3, s3)):
+        return None
+    gap = f3 - m3
+    text = (f"Against the whole market (Nifty 500): grew {f3:.1%} vs {m3:.1%} a year over 3 years "
+            f"({abs(gap) * 100:.1f}% a year {'behind' if gap < 0 else 'ahead'}). The {sector_label} index "
+            f"itself grew {s3:.1%} a year")
+    if gap < 0 and f3 >= s3:
+        text += ", so the shortfall comes from the sector, not the fund manager"
+    elif gap >= 0:
+        text += ", so this sector bet has paid off over this period"
+    else:
+        text += ", so the fund trailed both its sector and the whole market"
+    return text
+
+
 def pick_benchmark(category: str | None, scheme_category: str, scheme_name: str) -> str | None:
     if category:
         return config.BENCHMARK_SYMBOLS.get(category, config.FALLBACK_BENCHMARK)
@@ -574,12 +616,32 @@ def analyse_portfolio(raw: pd.DataFrame, scores: pd.DataFrame, schemes: pd.DataF
             row.update(signal="Not assessed", reasons="Not an equity fund - an equity benchmark comparison "
                                                       "doesn't apply", benchmark=None)
         else:
-            bench = bench_fn(sym)
-            label = config.BENCHMARK_LABELS.get(sym, sym)
-            m = holding_metrics(nav, bench)
-            signal, reasons = assess(m, twin, label)
+            own_sym, own_label = sym, config.BENCHMARK_LABELS.get(sym, sym)
+            own_bench = bench_fn(sym)
+            sector = sector_benchmark(detail.scheme_name, detail.scheme_category) if category is None else None
+            if sector is not None:
+                sector_series = bench_fn(sector[0])
+                if _covers(sector_series, nav, 3.0):
+                    own_sym, own_label = sector
+                    own_bench = sector_series
+                else:
+                    sector = None  # index history too short (or not downloaded yet)
+            m = holding_metrics(nav, own_bench)
+            signal, reasons = assess(m, twin, own_label)
+
+            # Separate "whole market" view: every equity fund vs the Nifty 500.
+            mkt = m if own_sym == config.MARKET_BENCHMARK else holding_metrics(nav, bench_fn(config.MARKET_BENCHMARK))
+            row["excess_3y_market"] = mkt["excess_3y"]
+            row["market_cagr_3y"] = mkt["bench_cagr_3y"]
+            if sector is not None:
+                context = _market_context(m["cagr_3y"], mkt["bench_cagr_3y"], m["bench_cagr_3y"], own_label)
+                if context:
+                    reasons.append(context)
+            elif _is_theme(detail.scheme_category):
+                reasons.append("No index is available for this theme, so it is compared with the Nifty 500 "
+                               "(the whole market)")
             row.update(m)
-            row.update(signal=signal, reasons="; ".join(reasons), benchmark=label)
+            row.update(signal=signal, reasons="; ".join(reasons), benchmark=own_label)
         if twin is not None:
             row.update(score=float(twin["composite_score"]),
                        category_rank=f"{int(twin['rank_in_category'])}/{int(twin['category_size'])}",
@@ -601,7 +663,8 @@ def analyse_portfolio(raw: pd.DataFrame, scores: pd.DataFrame, schemes: pd.DataF
         return PortfolioReview(df, unmatched, {"n_funds": 0, "n_unmatched": len(unmatched)})
     for col in ("score", "category_rank", "direct_extra_return", "est_annual_cost", "top_alternatives",
                 "cagr_1y", "cagr_3y", "cagr_5y", "excess_3y", "roll3_latest_excess", "roll5_pct_beat",
-                "downside_capture", "max_drawdown_5y", "current_drawdown", "trailing_4q", "benchmark"):
+                "downside_capture", "max_drawdown_5y", "current_drawdown", "trailing_4q", "benchmark",
+                "excess_3y_market", "market_cagr_3y"):
         if col not in df.columns:
             df[col] = np.nan
     total = df["current_value"].sum(min_count=1)

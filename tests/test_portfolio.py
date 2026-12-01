@@ -127,3 +127,23 @@ def test_assess_signals():
     assert signal == "Underperforming" and any("bottom quarter" in r for r in reasons)
     assert assess({**good, "roll3_latest_excess": -0.01}, rank_top, "Nifty 500")[0] == "Watch"
     assert assess({"history_years": 1.5}, None, "Nifty 500")[0] == "Too new"
+
+
+def test_sector_benchmark_mapping():
+    from portfolio import sector_benchmark
+    theme = "Equity Scheme - Sectoral/ Thematic"
+    assert sector_benchmark("Tata Digital India Fund - Regular Plan - Growth", theme)[1] == "Nifty IT"
+    assert sector_benchmark("HDFC Banking & Financial Services Fund", theme)[1] == "Nifty Financial Services"
+    assert sector_benchmark("Bank of India Consumption Fund", theme)[1] == "Nifty India Consumption"  # AMC name
+    assert sector_benchmark("Bank of India Manufacturing & Infrastructure Fund", theme) is None       # blended
+    assert sector_benchmark("UTI Transportation and Logistics Fund", theme) is None                   # no index
+    assert sector_benchmark("HDFC Technology Fund", "Equity Scheme - Mid Cap Fund") is None           # not sectoral
+
+
+def test_market_context_explains_where_the_gap_comes_from():
+    from portfolio import _market_context
+    sector_problem = _market_context(0.042, 0.107, 0.007, "Nifty IT")
+    assert "comes from the sector, not the fund manager" in sector_problem
+    assert "4.2% vs 10.7%" in sector_problem
+    assert "paid off" in _market_context(0.15, 0.107, 0.12, "Nifty Bank")
+    assert "trailed both" in _market_context(0.05, 0.107, 0.08, "Nifty Pharma")

@@ -99,7 +99,31 @@ BENCHMARK_SYMBOLS: dict[str, str] = {
     "ELSS": "^CRSLDX",
 }
 FALLBACK_BENCHMARK: str = "^NSEI"
-BENCHMARK_LABELS: dict[str, str] = {"^NSEI": "Nifty 50", "^CRSLDX": "Nifty 500"}
+MARKET_BENCHMARK: str = "^CRSLDX"   # "the whole market" for every comparison
+
+# Sector indices for sectoral/thematic funds: (regex on the normalised fund name,
+# Yahoo symbol, label). First match wins. Themes with no Yahoo history
+# (manufacturing, transport, defence, rural, business cycle, ESG...) stay on the
+# Nifty 500. Sector funds are judged against their sector (manager skill) and
+# separately shown against the Nifty 500 (was the sector bet worth it?).
+SECTOR_BENCHMARKS: list[tuple[str, str, str]] = [
+    (r"\b(technology|tech|digital|it)\b", "^CNXIT", "Nifty IT"),
+    (r"\bpsu bank", "^CNXPSUBANK", "Nifty PSU Bank"),
+    (r"\b(financial|finance|fin)\b", "NIFTY_FIN_SERVICE.NS", "Nifty Financial Services"),
+    (r"\bbank(ing|s)?\b", "^NSEBANK", "Nifty Bank"),
+    (r"\b(pharma|healthcare|health)\b", "^CNXPHARMA", "Nifty Pharma"),
+    (r"\b(infrastructure|infra|build india)\b", "^CNXINFRA", "Nifty Infrastructure"),
+    (r"\bfmcg\b", "^CNXFMCG", "Nifty FMCG"),
+    (r"\b(consumption|consumer)\b", "^CNXCONSUM", "Nifty India Consumption"),
+    (r"\b(auto|automotive)\b", "^CNXAUTO", "Nifty Auto"),
+    (r"\b(energy|power|oil)\b", "^CNXENERGY", "Nifty Energy"),
+    (r"\b(psu|pse|public sector)\b", "^CNXPSE", "Nifty PSE"),
+    (r"\bmnc\b", "^CNXMNC", "Nifty MNC"),
+    (r"\b(realty|real estate|housing)\b", "^CNXREALTY", "Nifty Realty"),
+    (r"\bmetals?\b", "^CNXMETAL", "Nifty Metal"),
+]
+BENCHMARK_LABELS: dict[str, str] = {"^NSEI": "Nifty 50", "^CRSLDX": "Nifty 500",
+                                    **{sym: label for _, sym, label in SECTOR_BENCHMARKS}}
 
 
 # --------------------------------------------------------------------------- #
